@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenTilt · 多视角标注</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1080px;padding:18px;background:#101727;color:#eff5ff;font:16px/1.5 system-ui,sans-serif}
+h1{font-size:23px;margin:0}p{margin:8px 0 12px;color:#c4d1e9}
+button,label,select{display:inline-block;cursor:pointer;color:#fff;background:#2c3d5b;padding:8px 12px;font:inherit;border:0;border-radius:9px}
+button:disabled{opacity:.4;cursor:default}#save,label:first-child{color:#082524;background:#78e7ce;font-weight:bold}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+main{display:flex;gap:10px;align-items:start}section{flex:1;min-width:0;max-width:min(46vw,35vh)}
+canvas{width:100%;background:repeating-conic-gradient(#303947 0% 25%,#252c39 0% 50%) 0 0/32px 32px;border-radius:12px}
+#edit{cursor:crosshair;touch-action:manipulation}#msg{color:#ffd49d}small{display:block;margin-bottom:6px}
+</style>
+<h1>OpenTilt / 多视角标注</h1>
+<p>选择 12 张透明 PNG。从正面 h2 开始，在左图按固定顺序点选同一批部位。右图会提示下一个点。所有操作在本地完成，关闭前请保存草稿。</p>
+<nav>
+<label>选择 12 张图<input hidden id="images" type="file" accept="image/png" multiple></label>
+<label>读入草稿<input hidden id="load" type="file" accept=".json"></label>
+<button id="draft">保存草稿</button><button id="save">导出 points.json</button>
+</nav>
+<nav><select id="view" aria-label="当前视角"></select><button id="next">下一张</button>
+<button id="undo">撤销一点</button></nav>
+<p role="status" id="msg"></p>
+<main><section><small>当前视角 · 点此标注</small><canvas id="edit" width="627" height="1254"></canvas></section>
+<section><small>正面参考 · 黄色为下一个点</small><canvas id="ref" width="627" height="1254"></canvas></section></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const names=['h2','h0','h1','h3','h4','h5','down0','down1','down2','up0','up1','up2'];
+const images={}, view=$('view');
+let data=Object.fromEntries(names.map(n=>[n,[]]));
+names.forEach(n=>view.add(new Option(n,n)));
+function draw(canvas,name,focus){
+  const ctx=canvas.getContext('2d');
+  ctx.clearRect(0,0,627,1254);
+  if(images[name])ctx.drawImage(images[name],0,0);
+  ctx.font='bold 24px sans-serif';
+  data[name].forEach(([x,y],i)=>{
+    ctx.beginPath(); ctx.arc(x,y,i===focus?12:6,0,2*Math.PI);
+    ctx.fillStyle=i===focus?'#ffe064':'#50ffe5';ctx.fill();
+    ctx.lineWidth=3;ctx.strokeStyle='#11192a';ctx.stroke();
+    ctx.strokeText(i+1,x+8,y-5);ctx.fillText(i+1,x+8,y-5);
+  });
+}
+function refresh(){
+  const key=view.value,count=data[key].length,n=data.h2.length;
+  Array.from(view.options).forEach(o=>o.textContent=o.value+' · '+data[o.value].length);
+  $('undo').disabled=!count;
+  $('save').disabled=n<4||!names.every(k=>images[k]&&data[k].length===n);
+  $('msg').textContent=!images[key]?'请载入 h0–h5、down0–down2、up0–up2，共 12 张 627 × 1254 PNG。':
+    key==='h2'?'正面已标 '+n+' 点，至少需要 4 个不共线点。':
+    count>=n?'正面 '+n+' 点，当前 '+count+' 点。':'请标第 '+(count+1)+' 点，共 '+n+' 点。';
+  draw($('edit'),key,-1);draw($('ref'),'h2',key==='h2'?-1:count);
+}
+$('images').onchange=async e=>{
+  try{
+    const files=Array.from(e.target.files),pending={};
+    for(const name of names){
+      const file=files.find(f=>f.name===name+'.png');
+      if(!file)throw Error('缺少 '+name+'.png');
+      const bitmap=await createImageBitmap(file);
+      if(bitmap.width!==627||bitmap.height!==1254)throw Error(name+' 尺寸不正确');
+      pending[name]=bitmap;
+    }
+    Object.assign(images,pending);refresh();
+  }catch(err){$('msg').textContent=err.message}
+};
+$('edit').onclick=e=>{
+  const key=view.value, points=data[key], rect=e.target.getBoundingClientRect();
+  if(!images[key]||points.length>=512||(key!=='h2'&&points.length>=data.h2.length))return;
+  const x=Math.floor((e.clientX-rect.left)*627/rect.width), y=Math.floor((e.clientY-rect.top)*1254/rect.height);
+  if(points.some(p=>p[0]===x&&p[1]===y))return;
+  points.push([x,y]);refresh();
+};
+$('load').onchange=async e=>{
+  try{
+    const parsed=JSON.parse(await e.target.files[0].text());
+    if(Object.keys(parsed).length!==12||!names.every(k=>Array.isArray(parsed[k])&&parsed[k].length<=512&&
+      parsed[k].every(p=>Array.isArray(p)&&p.length===2&&p.every((v,i)=>Number.isFinite(v)&&v>=0&&v<[627,1254][i]))))throw Error('草稿格式有误');
+    data=parsed;refresh();
+  }catch(err){$('msg').textContent=err.message}
+};
+$('undo').onclick=()=>{data[view.value].pop();refresh()};
+$('next').onclick=()=>{view.selectedIndex=(view.selectedIndex+1)%12;refresh()};
+view.onchange=refresh;
+function download(name){
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
+  link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000);
+}
+$('draft').onclick=()=>download('draft.json');
+$('save').onclick=()=>download('points.json');
+refresh();
+</script>
+</html>
